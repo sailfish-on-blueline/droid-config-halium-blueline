@@ -2,6 +2,10 @@
 
 Device configuration and image patterns for Google Pixel 3, Sailfish OS 5.2.0.22 and Halium 12. Includes camera access and firmware handling, sensor mappings, vibrator and power settings, volume-key input, compositor configuration and the ConnMan WLAN blacklist.
 
+The late oFono Binder configuration limits the modem's advertised technologies to `gsm,umts,lte`, so mobile-network settings do not offer unsupported 5G/NR modes. Subscriber-specific data roaming and IMS registration preferences are managed through oFono and are not forced by this device configuration. LTE data attachment alone does not verify IMS registration or voice service for an eSIM roaming plan.
+
+VoLTE registration with the current roaming eSIM remains unresolved. Further investigation is deferred until another SIM is available for comparison.
+
 ```sh
 git clone --recurse-submodules https://github.com/sailfish-on-blueline/droid-config-halium-blueline.git
 cd droid-config-halium-blueline
