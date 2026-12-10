@@ -6,6 +6,8 @@ The late oFono Binder configuration limits the modem's advertised technologies t
 
 Open **Settings → Connectivity → SIM cards** to select the physical SIM or the provisioned eSIM. The phone switches between the two slots on its single logical modem while oFono stays running. The selected card is saved after oFono reads it. The same selection is available at the terminal with `devel-su blueline-sim physical` or `devel-su blueline-sim esim`.
 
+The China Mobile `460-07` physical SIM was verified with IMS voice on LTE using the commercial China Mobile modem profile. The optional tools extract the profile from an original OTA and provide explicit activation, status and restore commands. [China Mobile VoLTE setup](tools/cmcc-volte/README.md)
+
 ```sh
 git clone --recurse-submodules https://github.com/sailfish-on-blueline/droid-config-halium-blueline.git
 cd droid-config-halium-blueline
