@@ -1,0 +1,320 @@
+#!/usr/bin/python3
+"""Select the SIM mapped to the Pixel 3's single logical modem."""
+
+import ctypes as c
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+SLOTS = {"esim": 0, "physical": 1}
+PRESENT = 1  # RadioCardState::PRESENT
+ACTIVE = 1   # SlotState::ACTIVE
+RADIO_NOT_AVAILABLE = 1
+INTERNAL_ERR = 38
+SELECTION = Path("/var/lib/blueline-sim/slot")
+ACTIVE_SLOT = Path("/run/blueline-sim/active")
+
+
+class RadioNotReady(RuntimeError):
+    """RadioConfig is present and the modem has yet to return slot status."""
+
+
+class SimSlotStatus(c.Structure):
+    # android.hardware.radio.config@1.0::SimSlotStatus. Each hidl_string
+    # occupies 16 bytes. Only the numeric card and slot states are read.
+    _fields_ = [
+        ("card_state", c.c_uint32),
+        ("slot_state", c.c_uint32),
+        ("atr", c.c_uint64 * 2),
+        ("logical_slot", c.c_uint32),
+        ("iccid", c.c_uint64 * 2),
+    ]
+
+
+def bind(library, name, result, *args):
+    function = getattr(library, name)
+    function.restype = result
+    function.argtypes = args
+    return function
+
+
+class RadioConfig:
+    def __init__(self):
+        ptr, integer, size = c.c_void_p, c.c_int, c.c_size_t
+        radio = c.CDLL("libgbinder-radio.so.1")
+        binder = c.CDLL("libgbinder.so.1")
+        glib = c.CDLL("libglib-2.0.so.0")
+        self.complete = c.CFUNCTYPE(None, ptr, integer, integer, integer, ptr, ptr)
+        self.new_request = bind(
+            radio, "radio_config_request_new", ptr, ptr, integer, ptr, self.complete, ptr, ptr
+        )
+        self.set_timeout = bind(radio, "radio_request_set_timeout", None, ptr, c.c_uint)
+        self.submit = bind(radio, "radio_request_submit", integer, ptr)
+        self.unref_request = bind(radio, "radio_request_unref", None, ptr)
+        self.unref_config = bind(radio, "radio_config_unref", None, ptr)
+        self.append_vec = bind(
+            binder, "gbinder_writer_append_hidl_vec", None, ptr, ptr, c.c_uint, c.c_uint
+        )
+        self.read_vec = bind(
+            binder, "gbinder_reader_read_hidl_vec", ptr, ptr, c.POINTER(size), c.POINTER(size)
+        )
+        self.iterate = bind(glib, "g_main_context_iteration", integer, ptr, integer)
+
+        new_config = bind(radio, "radio_config_new_with_version", ptr, integer)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            self.config = new_config(1)  # RADIO_CONFIG_INTERFACE_1_1
+            if self.config:
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Android RadioConfig is unavailable")
+
+    def close(self):
+        self.unref_config(self.config)
+
+    def request(self, name, code, expected, slot=None):
+        responses = []
+
+        @self.complete
+        def on_response(_request, status, response, error, reader, _data):
+            if status or response != expected or error:
+                error_type = RuntimeError
+                if slot is None and (status or error in (RADIO_NOT_AVAILABLE, INTERNAL_ERR)):
+                    error_type = RadioNotReady
+                responses.append(error_type(
+                    f"{name} failed (transport {status}, response {response}, radio error {error})"
+                ))
+            elif slot is None:
+                count, size = c.c_size_t(), c.c_size_t()
+                slots = self.read_vec(reader, c.byref(count), c.byref(size)) if reader else None
+                if not slots or count.value != len(SLOTS) or size.value != c.sizeof(SimSlotStatus):
+                    responses.append(RuntimeError("Unexpected SIM slot status from RadioConfig"))
+                    return
+                statuses = (SimSlotStatus * count.value).from_address(slots)
+                responses.append([
+                    (status.card_state, status.slot_state, status.logical_slot) for status in statuses
+                ])
+            else:
+                responses.append(None)
+
+        # sizeof(GBinderWriter) from gbinder_writer.h.
+        writer = (c.c_void_p * 4)() if slot is not None else None
+        request = self.new_request(self.config, code, writer, on_response, None, None)
+        if not request:
+            raise RuntimeError(f"Could not create {name} request")
+        try:
+            if slot is not None:
+                mapping = c.c_uint32(slot)
+                self.append_vec(writer, c.byref(mapping), 1, c.sizeof(mapping))
+            self.set_timeout(request, 3500)
+            if not self.submit(request):
+                raise RuntimeError(f"Could not submit {name} request")
+            while not responses:
+                self.iterate(None, True)
+            response = responses[0]
+            if isinstance(response, RuntimeError):
+                raise response
+            return response
+        finally:
+            self.unref_request(request)
+
+    def slots(self):
+        return self.request("getSimSlotsStatus", 2, 1)
+
+    def wait_for_slots(self):
+        # qcrild can publish RadioConfig before its UIM slot status is ready.
+        deadline = time.monotonic() + 20
+        waiting = False
+        while True:
+            try:
+                return self.slots()
+            except RadioNotReady as error:
+                if time.monotonic() >= deadline:
+                    raise
+                if not waiting:
+                    print(f"Waiting for SIM slot status. {error}", file=sys.stderr)
+                    waiting = True
+                time.sleep(0.5)
+
+    def map_slot(self, slot):
+        self.request("setSimSlotsMapping", 3, 2, slot)
+        for _ in range(4):
+            if self.slots()[slot] == (PRESENT, ACTIVE, 0):
+                return
+            time.sleep(0.5)
+        raise RuntimeError(f"RadioConfig did not report SIM slot {slot} active on modem 0")
+
+
+def apply_slot(radio, name):
+    statuses = radio.wait_for_slots()
+    active = [i for i, (_, state, _) in enumerate(statuses) if state == ACTIVE]
+    if len(active) != 1 or statuses[active[0]][2] != 0:
+        raise RuntimeError("Expected one active SIM slot on logical modem 0")
+    previous = active[0]
+    previous_name = next(slot for slot, index in SLOTS.items() if index == previous)
+    if name is None:
+        return previous_name
+    target = SLOTS[name]
+    if statuses[target][0] != PRESENT:
+        print(f"The {name} SIM is absent or unavailable", file=sys.stderr)
+        return previous_name
+    if target != previous:
+        try:
+            radio.map_slot(target)
+        except RuntimeError as error:
+            try:
+                radio.map_slot(previous)
+            except RuntimeError as rollback:
+                raise RuntimeError(f"{error}. Restoring SIM slot {previous} failed: {rollback}") from error
+            raise
+    print(f"{name} SIM is present and mapped to modem 0 (slot {target})")
+    return name
+
+
+def read_slot(path):
+    try:
+        name = path.read_text().strip()
+    except FileNotFoundError:
+        return None
+    if name not in SLOTS:
+        raise RuntimeError(f"Invalid SIM selection in {path}")
+    return name
+
+
+def write_slot(path, name):
+    if name is None:
+        path.unlink(missing_ok=True)
+        return
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as pending:
+        temporary = Path(pending.name)
+        try:
+            pending.write(f"{name}\n")
+            pending.flush()
+            os.fchmod(pending.fileno(), 0o644)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def ofono_card_reader():
+    import dbus
+
+    try:
+        bus = dbus.SystemBus()
+        owner = bus.get_name_owner("org.ofono")
+        modem = bus.get_object(owner, "/ril_0", introspect=False)
+        sim = dbus.Interface(modem, "org.ofono.SimManager")
+    except dbus.DBusException as error:
+        raise RuntimeError("oFono is unavailable") from error
+
+    def read_card():
+        try:
+            properties = sim.GetProperties(timeout=1)
+        except dbus.DBusException as error:
+            raise RuntimeError("Could not read oFono SIM state") from error
+        if not properties["Present"]:
+            return ""
+        identifier = properties.get("CardIdentifier")
+        if not identifier:
+            raise RuntimeError("oFono is still reading the SIM card")
+        return identifier
+
+    return read_card
+
+
+def send_slot_mapping(name):
+    # Transaction 3 is setSimSlotsMapping. oFono retains the RadioConfig
+    # callbacks and receives the SIM state changes from the radio instance.
+    try:
+        result = subprocess.run(
+            [
+                "/usr/bin/binder-call", "-q", "-d", "/dev/hwbinder", "--oneway",
+                "android.hardware.radio.config@1.0::IRadioConfig/default",
+                "3", "2147483000", f"[ {SLOTS[name]} ]",
+            ],
+            user="radio", group="radio", extra_groups=(), capture_output=True, timeout=3,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("RadioConfig slot mapping timed out") from error
+    if result.returncode != 2:
+        raise RuntimeError("Could not submit the RadioConfig slot mapping")
+
+
+def wait_for_card(read_card, matches):
+    deadline = time.monotonic() + 7
+    while time.monotonic() < deadline:
+        try:
+            card = read_card()
+        except RuntimeError:
+            time.sleep(0.25)
+            continue
+        if matches(card):
+            return
+        time.sleep(0.25)
+    raise RuntimeError("oFono did not report the selected SIM card")
+
+
+def switch_slot(name, previous, saved, read_card):
+    previous_card = read_card()
+    try:
+        send_slot_mapping(name)
+        wait_for_card(read_card, lambda card: card and card != previous_card)
+        write_slot(SELECTION, name)
+        write_slot(ACTIVE_SLOT, name)
+    except (OSError, RuntimeError) as error:
+        try:
+            send_slot_mapping(previous)
+            wait_for_card(read_card, lambda card: card == previous_card)
+        except (OSError, RuntimeError) as rollback:
+            write_slot(ACTIVE_SLOT, None)
+            raise RuntimeError(f"{error}. Restoring the previous SIM failed: {rollback}") from error
+        finally:
+            write_slot(SELECTION, saved)
+        raise
+
+
+def select_slot(name):
+    if os.geteuid() != 0:
+        raise RuntimeError(f"Run devel-su blueline-sim {name}")
+    SELECTION.parent.mkdir(exist_ok=True)
+    SELECTION.parent.chmod(0o755)
+    with (SELECTION.parent / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous = read_slot(ACTIVE_SLOT)
+        if previous is None:
+            raise RuntimeError("The active SIM slot is not available")
+        if name == previous:
+            write_slot(SELECTION, name)
+        else:
+            switch_slot(name, previous, read_slot(SELECTION), ofono_card_reader())
+        print(f"Selected the {name} SIM")
+
+
+def main(args):
+    if len(args) != 1 or args[0] not in (*SLOTS, "--apply"):
+        print("Usage: blueline-sim physical|esim", file=sys.stderr)
+        return 2
+    try:
+        if args[0] == "--apply":
+            name = read_slot(SELECTION)
+            radio = RadioConfig()
+            try:
+                active = apply_slot(radio, name)
+                write_slot(ACTIVE_SLOT, active)
+            finally:
+                radio.close()
+        else:
+            select_slot(args[0])
+    except (OSError, RuntimeError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

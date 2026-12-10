@@ -1,13 +1,14 @@
 [Unit]
-Description=Select the Pixel 3 physical SIM slot
+Description=Apply the selected Pixel 3 SIM
 Requires=droid-hal-init.service
 After=droid-hal-init.service
 Before=ofono.service
+PartOf=ofono.service
 
 [Service]
 Type=oneshot
 User=radio
-ExecStart=/usr/bin/binder-call -q -d /dev/hwbinder -o android.hardware.radio.config@1.0::IRadioConfig/default 3 1 "[ 0 ]"
+RuntimeDirectory=blueline-sim
+ExecStart=/usr/bin/blueline-sim --apply
 RemainAfterExit=yes
-SuccessExitStatus=2
-TimeoutStartSec=30
+TimeoutStartSec=80

@@ -13,6 +13,12 @@ Provides: ofono-configs-binder
 Provides: ofono-configs
 Requires: droid-config-halium
 Requires: acl
+Requires: libgbinder-radio >= 1.4.6
+Requires: libgbinder-tools
+Requires: nemo-qml-plugin-dbus-qt5
+Requires: python3-base
+Requires: python3-dbus
+Requires: python3-gobject
 Requires: pulseaudio-modules-droid >= 14.2.110-1.26.2.blueline
 AutoReqProv: no
 %include droid-configs-device/droid-configs.inc

@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=io.github.sailfish_on_blueline.Sim
+Exec=/usr/libexec/blueline-sim-dbus
+User=root

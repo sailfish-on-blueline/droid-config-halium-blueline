@@ -4,7 +4,7 @@ Device configuration and image patterns for Google Pixel 3, Sailfish OS 5.2.0.22
 
 The late oFono Binder configuration limits the modem's advertised technologies to `gsm,umts,lte`, so mobile-network settings do not offer unsupported 5G/NR modes. Subscriber-specific data roaming and IMS registration preferences are managed through oFono and are not forced by this device configuration. LTE data attachment alone does not verify IMS registration or voice service for an eSIM roaming plan.
 
-VoLTE registration with the current roaming eSIM remains unresolved. Further investigation is deferred until another SIM is available for comparison.
+Open **Settings → Connectivity → SIM cards** to select the physical SIM or the provisioned eSIM. The phone switches between the two slots on its single logical modem while oFono stays running. The selected card is saved after oFono reads it. The same selection is available at the terminal with `devel-su blueline-sim physical` or `devel-su blueline-sim esim`.
 
 ```sh
 git clone --recurse-submodules https://github.com/sailfish-on-blueline/droid-config-halium-blueline.git

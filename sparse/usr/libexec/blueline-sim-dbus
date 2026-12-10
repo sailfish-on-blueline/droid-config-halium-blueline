@@ -1,0 +1,77 @@
+#!/usr/bin/python3 -I
+"""Expose SIM selection to the system settings app."""
+
+from pathlib import Path
+import sys
+
+import dbus
+import dbus.service
+from dbus.mainloop.glib import DBusGMainLoop
+from gi.repository import Gio, GLib
+
+
+INTERFACE = "io.github.sailfish_on_blueline.Sim"
+OBJECT_PATH = "/io/github/sailfish_on_blueline/Sim"
+ACTIVE_SLOT = Path("/run/blueline-sim/active")
+SLOTS = ("physical", "esim")
+
+
+class SelectionFailed(dbus.DBusException):
+    _dbus_error_name = INTERFACE + ".SelectionFailed"
+
+
+class SimSelection(dbus.service.Object):
+    switching = False
+
+    @dbus.service.method(INTERFACE, in_signature="", out_signature="s")
+    def GetActive(self):
+        try:
+            slot = ACTIVE_SLOT.read_text().strip()
+        except FileNotFoundError:
+            return ""
+        return slot if slot in SLOTS else ""
+
+    @dbus.service.method(
+        INTERFACE, in_signature="s", out_signature="s", async_callbacks=("reply", "error")
+    )
+    def Select(self, slot, reply, error):
+        if slot not in SLOTS:
+            error(SelectionFailed("Unknown SIM selection"))
+            return
+        if self.switching:
+            error(SelectionFailed("A SIM switch is already in progress"))
+            return
+        if self.GetActive() == slot:
+            reply(slot)
+            return
+
+        def finished(process, result, _data):
+            self.switching = False
+            try:
+                _, _, stderr = process.communicate_utf8_finish(result)
+                if process.get_successful() and self.GetActive() == slot:
+                    reply(slot)
+                    return
+                print(stderr.strip() if stderr else "SIM selection could not be verified", file=sys.stderr)
+            except (GLib.Error, OSError) as exception:
+                print(exception, file=sys.stderr)
+            error(SelectionFailed("Could not select the SIM"))
+
+        try:
+            process = Gio.Subprocess.new(
+                ["/usr/bin/blueline-sim", slot],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE,
+            )
+        except GLib.Error as exception:
+            print(exception, file=sys.stderr)
+            error(SelectionFailed("Could not start SIM selection"))
+            return
+        self.switching = True
+        process.communicate_utf8_async(None, None, finished, None)
+
+
+if __name__ == "__main__":
+    DBusGMainLoop(set_as_default=True)
+    name = dbus.service.BusName(INTERFACE, bus=dbus.SystemBus(), do_not_queue=True)
+    service = SimSelection(name, OBJECT_PATH)
+    GLib.MainLoop().run()

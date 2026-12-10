@@ -1,0 +1,17 @@
+{
+    "translation_catalog": "settings-network",
+    "disabled_group": "sailfish-guest",
+    "entries": [
+        {
+            "path": "system_settings/connectivity/blueline_sim",
+            "type": "page",
+            "title": "SIM cards",
+            "translation_id": "settings_networking-sim_cards",
+            "order": 250,
+            "icon": "image://theme/icon-m-sim-2",
+            "params": {
+                "source": "/usr/share/jolla-settings/pages/blueline-sim/mainpage.qml"
+            }
+        }
+    ]
+}
