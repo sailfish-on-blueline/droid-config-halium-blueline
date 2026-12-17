@@ -23,6 +23,6 @@ Recommends: zypper
 Recommends: mce-tools
 
 %description -n patterns-sailfish-device-configuration-halium-blueline
-Sailfish OS 5.2.0.22 image configuration for Google Pixel 3.
+Sailfish OS 5.3.0.27 image configuration for Google Pixel 3.
 
 %files -n patterns-sailfish-device-configuration-halium-blueline

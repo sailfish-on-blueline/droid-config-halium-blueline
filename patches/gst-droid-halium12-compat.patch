@@ -1,0 +1,31 @@
+diff --git a/gst/droidcodec/gstdroidvdec.c b/gst/droidcodec/gstdroidvdec.c
+index 042c8ed..39756d8 100644
+--- a/gst/droidcodec/gstdroidvdec.c
++++ b/gst/droidcodec/gstdroidvdec.c
+@@ -876,15 +876,24 @@ gst_droidvdec_configure_state (GstVideoDecoder * decoder, guint width,
+   droid_media_colour_format_constants_init (&constants);
+   droid_media_codec_get_output_info (dec->codec, &md, &rect);
+ 
++#if defined(HALIUM12_DROIDMEDIA_NO_STRIDE)
++  GST_INFO_OBJECT (dec,
++      "codec reported state: colour: %d, width: %d, height: %d, crop: %d,%d %d,%d",
++      md.hal_format, md.width, md.height,
++      rect.left, rect.top, rect.right, rect.bottom);
++  dec->codec_reported_stride = -1;
++  dec->codec_reported_slice_height = -1;
++#else
+   GST_INFO_OBJECT (dec,
+       "codec reported state: colour: %d, width: %d, height: %d, stride: %d, slice_height: %d, crop: %d,%d %d,%d",
+       md.hal_format, md.width, md.height, md.stride, md.slice_height,
+       rect.left, rect.top, rect.right, rect.bottom);
++  dec->codec_reported_stride = md.stride;
++  dec->codec_reported_slice_height = md.slice_height;
++#endif
+ 
+   dec->codec_reported_height = md.height;
+   dec->codec_reported_width = md.width;
+-  dec->codec_reported_stride = md.stride;
+-  dec->codec_reported_slice_height = md.slice_height;
+   dec->hal_format = md.hal_format;
+ 
+   if (!dec->use_hardware_buffers && !dec->convert) {
